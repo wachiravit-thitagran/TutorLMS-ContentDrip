@@ -182,18 +182,13 @@ jobs:
             echo "::notice::A newer main commit exists; not publishing superseded $GITHUB_SHA."
             exit 0
           fi
-          # This workflow creates lightweight tags. Check the ref itself,
-          # rather than the commits endpoint which may lag after ref creation.
-          tagged=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha 2>/dev/null || true)
-          if [[ -z "$tagged" ]]; then
-            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null
+          # Use the same release creation flow as the other BIA plugins.
+          # Existing tags must still point to the tested commit.
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null || true)
+          if [[ -n "$tagged" && "$tagged" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $TAG is already bound to $tagged, not $GITHUB_SHA"
+            exit 1
           fi
-          for attempt in {1..6}; do
-            tagged=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha 2>/dev/null || true)
-            if [[ -n "$tagged" ]]; then break; fi
-            sleep 2
-          done
-          test "$tagged" = "$GITHUB_SHA"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # Never overwrite published artifacts: verify the existing release is complete.
             assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
@@ -205,6 +200,15 @@ jobs:
           gh release create "$TAG" \
             dist/tutor-lms-content-drip.zip \
             dist/tutor-lms-content-drip.zip.sha256 \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$GITHUB_SHA"
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          tagged=''
+          for attempt in {1..6}; do
+            tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null || true)
+            if [[ -n "$tagged" ]]; then break; fi
+            sleep 2
+          done
+          if [[ "$tagged" != "$GITHUB_SHA" ]]; then
+            echo "::error::Release tag $TAG does not resolve to tested commit $GITHUB_SHA"
+            exit 1
+          fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,tagName,assets
