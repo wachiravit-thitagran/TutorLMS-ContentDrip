@@ -39,3 +39,8 @@ $s=Policy::summarizePlan($p,[1=>3,3=>1]);
 check($s['expected_activities']===14&&$s['missing_topics']===2,'deleted or unpublished topic retains its reservation');
 $s=Policy::summarizePlan([],[1=>0]);
 check($s['expected_activities']===1&&$s['actual_activities']===0,'empty topic reserves an activity');
+
+check(Policy::releaseStatus(['mode'=>'scheduled','release_at'=>200],199,null)===['released'=>false,'mode'=>'scheduled','release_at'=>200],'scheduled decision includes opening time');
+check(Policy::releaseStatus(['mode'=>'enrollment','days'=>7],100,100)['release_at']===100+7*86400,'relative decision includes learner opening time');
+check(Policy::releaseStatus(['mode'=>'enrollment','days'=>7],999999,null)['release_at']===null,'relative decision with no enrollment has no opening date');
+check(Policy::releaseStatus(['mode'=>'manual'],100,null)['release_at']===null,'manual lock has no fabricated opening date');

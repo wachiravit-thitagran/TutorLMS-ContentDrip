@@ -66,22 +66,52 @@ final class Plugin {
         $at=strtotime($e->post_date_gmt.' UTC');
         return $at!==false&&$at>0?$at:null;
     }
-    public static function topicOpen(int $topic,int $user,?int $now=null): bool {
+    /**
+     * Single access decision for a topic or any of its learning activities.
+     * Preview may bypass a release restriction, but completion/progress never do.
+     */
+    public static function decision(int $item,int $user,bool $editorBypass=true,?int $now=null): array {
+        $topic=self::itemTopic($item);
         $course=self::topicCourse($topic);
-        if (!$course||!self::enabled($course)) return true;
-        $rule=self::config($course)['rules'][$topic]??['mode'=>'manual'];
-        if (!is_array($rule)) return false;
+        $cfg=$course?self::config($course):[];
+        $base=['course_id'=>$course,'topic_id'=>$topic,'released'=>true,'mode'=>'unmanaged','release_at'=>null,'locked'=>false];
+        if (!$course||empty($cfg['enabled'])) return $base;
+        $rule=$cfg['rules'][$topic]??['mode'=>'manual'];
+        if (!is_array($rule)) $rule=['mode'=>'invalid'];
         $enrolled=($rule['mode']??'')==='enrollment'?self::enrollmentTime($course,$user):null;
-        return Policy::released($rule,$now??time(),$enrolled);
+        $state=Policy::releaseStatus($rule,$now??time(),$enrolled);
+        $state['locked']=!$state['released']&&!($editorBypass&&self::editor($course,$user));
+        return array_replace($base,$state);
+    }
+    public static function topicOpen(int $topic,int $user,?int $now=null): bool {
+        return self::decision($topic,$user,false,$now)['released'];
     }
     public static function locked(int $item,int $user,bool $editorBypass=true): bool {
-        $topic=self::itemTopic($item);
-        if (!$topic) return false;
-        if ($editorBypass&&self::editor(self::topicCourse($topic),$user)) return false;
-        return !self::topicOpen($topic,$user);
+        return self::decision($item,$user,$editorBypass)['locked'];
+    }
+    private static function text(string $en,string $th): string {
+        return str_starts_with(determine_locale(),'th')?$th:$en;
     }
     public static function message(): string {
-        return __('This topic has not been released yet.',self::DOMAIN);
+        return self::text(__('This topic has not been released yet.',self::DOMAIN),'บทเรียนนี้ยังไม่เปิดให้เรียน');
+    }
+    private static function dateLabel(int $at): string {
+        return wp_date(get_option('date_format').' '.get_option('time_format'),$at);
+    }
+    /** Shared UI payload; no access check or release calculation in the view. */
+    public static function denialView(array $decision): array {
+        $course=(int)($decision['course_id']??0);
+        $at=$decision['release_at']??null;
+        $description=$at!==null
+            ?sprintf(self::text(__('Opens on %s',self::DOMAIN),'กำหนดเปิดเรียน: %s'),self::dateLabel((int)$at))
+            :self::text(__('Please return to the course to check available lessons.',self::DOMAIN),'กรุณากลับไปที่หน้าคอร์สเพื่อตรวจสอบบทเรียนที่เปิดให้เรียนแล้ว');
+        $url=$course&&get_post_status($course)==='publish'?get_permalink($course):false;
+        return [
+            'headline'=>self::text(__('Content locked',self::DOMAIN),'บทเรียนยังไม่เปิด'),
+            'message'=>self::message(),
+            'description'=>$description,
+            'button'=>['url'=>$url?:home_url('/'),'text'=>$url?self::text(__('Back to course',self::DOMAIN),'กลับไปหน้าคอร์ส'):self::text(__('Home',self::DOMAIN),'กลับหน้าแรก')],
+        ];
     }
     public static function denied(): \WP_Error {
         return new \WP_Error('tlcd_locked',self::message(),['status'=>403]);
@@ -93,25 +123,36 @@ final class Plugin {
         return self::locked((int)$item,get_current_user_id())?false:$ok;
     }
     public static function lockedTitle($title,$item) {
-        return self::locked((int)$item,get_current_user_id())?esc_html(get_post_field('post_title',(int)$item)).' — '.esc_html__('Locked',self::DOMAIN):$title;
+        return self::locked((int)$item,get_current_user_id())?esc_html(get_post_field('post_title',(int)$item)).' — '.esc_html(self::text(__('Locked',self::DOMAIN),'ยังไม่เปิด')):$title;
     }
     public static function topicTitle($title,$id) {
-        if (is_admin()||get_post_type((int)$id)!=='topics'||!self::locked((int)$id,get_current_user_id())) return $title;
-        $rule=self::config(self::topicCourse((int)$id))['rules'][(int)$id]??[];
-        $label=__('Locked',self::DOMAIN);
-        if (($rule['mode']??'')==='scheduled'&&!empty($rule['release_at']))
-            $label=sprintf(__('Opens %s',self::DOMAIN),wp_date(get_option('date_format').' '.get_option('time_format'),(int)$rule['release_at']));
+        if (is_admin()||get_post_type((int)$id)!=='topics') return $title;
+        $decision=self::decision((int)$id,get_current_user_id());
+        if (!$decision['locked']) return $title;
+        $label=$decision['release_at']!==null
+            ?sprintf(self::text(__('Opens %s',self::DOMAIN),'เปิด %s'),self::dateLabel($decision['release_at']))
+            :self::text(__('Locked',self::DOMAIN),'ยังไม่เปิด');
         return $title.' — '.$label;
     }
     public static function lessonComplete($ok,$user,$item): bool {
         return (bool)$ok&&!self::locked((int)$item,(int)$user,false);
     }
-    private static function denyPage(): void {
+    private static function denyPage(array $decision): void {
+        if (!defined('DONOTCACHEPAGE')) define('DONOTCACHEPAGE',true);
         nocache_headers();
-        wp_die(esc_html(self::message()),esc_html__('Content locked',self::DOMAIN),['response'=>403,'back_link'=>true]);
+        status_header(403);
+        $view=self::denialView($decision);
+        // The native Tutor permission view inherits the site's theme, navigation
+        // and dark mode. Only render it once WordPress is in the front-end template phase.
+        if (doing_action('template_redirect')&&function_exists('tutor_load_template')) {
+            tutor_load_template('permission-denied',$view);
+            exit;
+        }
+        wp_die(esc_html($view['message']).'<p>'.esc_html($view['description']).'</p>',esc_html($view['headline']),['response'=>403,'back_link'=>true]);
     }
     public static function quizStart($quiz,$user): void {
-        if (self::locked((int)$quiz,(int)$user,false)) self::denyPage();
+        $decision=self::decision((int)$quiz,(int)$user,false);
+        if ($decision['locked']) self::denyPage($decision);
     }
     public static function quizFinish($attempt,$quiz,$user): void {self::quizStart($quiz,$user);}
     private static function inputId(string $key): int {
@@ -127,10 +168,17 @@ final class Plugin {
     }
     public static function guardPage(): void {
         $user=get_current_user_id();
-        if (is_singular(array_merge(['topics'],self::TYPES))&&self::locked((int)get_queried_object_id(),$user)) self::denyPage();
+        if (is_singular(array_merge(['topics'],self::TYPES))) {
+            $decision=self::decision((int)get_queried_object_id(),$user);
+            if ($decision['locked']) self::denyPage($decision);
+        }
         $a=isset($_POST['tutor_action'])&&is_string($_POST['tutor_action'])?sanitize_key(wp_unslash($_POST['tutor_action'])):'';
         if (in_array($a,['tutor_start_quiz','tutor_finish_quiz_attempt','tutor_answering_quiz_question','tutor_complete_lesson'],true))
-            foreach (self::inputItems($user) as $id) if ($id&&self::locked($id,$user,false)) self::denyPage();
+            foreach (self::inputItems($user) as $id) {
+                if (!$id) continue;
+                $decision=self::decision($id,$user,false);
+                if ($decision['locked']) self::denyPage($decision);
+            }
     }
     public static function guardAjax(): void {
         $user=get_current_user_id();
@@ -229,7 +277,10 @@ final class Plugin {
     /** Core before hook has no target learner ID, so use only for current learner requests. */
     public static function beforeComplete($course): void {
         $user=get_current_user_id();
-        if ($user&&!self::editor((int)$course,$user)&&!self::eligible((int)$course,$user)) self::denyPage();
+        if ($user&&!self::editor((int)$course,$user)&&!self::eligible((int)$course,$user)) {
+            nocache_headers();
+            wp_die(esc_html(self::text(__('Complete every planned topic before completing this course.',self::DOMAIN),'กรุณาเรียนทุกบทให้ครบก่อนจบคอร์ส')),esc_html(self::text(__('Course not complete',self::DOMAIN),'ยังเรียนไม่ครบหลักสูตร')),['response'=>403,'back_link'=>true]);
+        }
     }
     private static function anyLocked(int $course,int $user): bool {
         if (!self::enabled($course)||self::editor($course,$user)) return false;

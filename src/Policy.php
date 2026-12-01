@@ -5,14 +5,25 @@ defined('ABSPATH') || exit;
 
 final class Policy {
     public const MODES = ['open','manual','scheduled','enrollment'];
-    public static function released(array $rule, int $now, ?int $enrolledAt): bool {
-        return match ($rule['mode'] ?? 'manual') {
+    /** Authoritative release decision, including the next opening time when known. */
+    public static function releaseStatus(array $rule, int $now, ?int $enrolledAt): array {
+        $mode=$rule['mode']??'manual';
+        $mode=is_string($mode)?$mode:'invalid';
+        $opensAt=match ($mode) {
+            'scheduled' => (int)($rule['release_at']??0)>0?(int)$rule['release_at']:null,
+            'enrollment' => $enrolledAt!==null&&$enrolledAt>0?$enrolledAt+max(0,(int)($rule['days']??0))*86400:null,
+            default => null,
+        };
+        $released=match ($mode) {
             'open' => true,
             'manual' => !empty($rule['manual_open']),
-            'scheduled' => (int)($rule['release_at'] ?? 0) > 0 && $now >= (int)$rule['release_at'],
-            'enrollment' => $enrolledAt !== null && $enrolledAt > 0 && $now >= $enrolledAt + max(0,(int)($rule['days'] ?? 0))*86400,
+            'scheduled','enrollment' => $opensAt!==null&&$now>=$opensAt,
             default => false,
         };
+        return ['released'=>$released,'mode'=>$mode,'release_at'=>$opensAt];
+    }
+    public static function released(array $rule, int $now, ?int $enrolledAt): bool {
+        return self::releaseStatus($rule,$now,$enrolledAt)['released'];
     }
     /**
      * A target is reserved per topic, never pooled across topics.
