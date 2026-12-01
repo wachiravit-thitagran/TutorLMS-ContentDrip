@@ -2,11 +2,14 @@ name: CI and package
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+# Serialize main runs so two successful commits cannot reserve the same version.
+concurrency:
+  group: tlcd-ci-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   unit:
     runs-on: ubuntu-latest
@@ -55,22 +58,147 @@ jobs:
   package:
     needs: [unit, integration]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: wordpress
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping -h localhost -proot" --health-interval=10s --health-timeout=5s --health-retries=10
     steps:
       - uses: actions/checkout@v4
-      - name: Build WordPress plugin ZIP
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve version from tested commit and published tags
+        id: version
+        shell: bash
         run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          header=$(sed -nE 's/^[[:space:]]*\*[[:space:]]*Version:[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p' tutor-lms-content-drip.php)
+          stable=$(sed -nE 's/^Stable tag:[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p' readme.txt)
+          [[ "$header" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test "$header" = "$stable"
+          version="$header"
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            same=$(git tag --points-at "$GITHUB_SHA" --sort=-v:refname | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | head -1 || true)
+            latest=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | head -1 || true)
+            if [[ -n "$same" ]]; then
+              # A rerun must reuse its version, not create a duplicate release.
+              version=${same#v}
+            elif [[ -n "$latest" ]]; then
+              previous=${latest#v}
+              higher=$(printf '%s\n%s\n' "$header" "$previous" | sort -V | tail -1)
+              if [[ "$higher" == "$previous" ]]; then
+                IFS=. read -r major minor patch <<< "$previous"
+                version="$major.$minor.$((patch + 1))"
+              fi
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "Packaging $GITHUB_SHA as v$version"
+      - name: Build installable ZIP and checksum
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
           mkdir -p dist/tutor-lms-content-drip
           cp tutor-lms-content-drip.php readme.txt README.md dist/tutor-lms-content-drip/
           cp -r src dist/tutor-lms-content-drip/
-          cd dist && zip -r tutor-lms-content-drip.zip tutor-lms-content-drip
+          # Stamp only the package; no untested source commit or automatic git push.
+          sed -i -E "s/^([[:space:]]*\*[[:space:]]*Version:[[:space:]]*).*/\1$VERSION/" dist/tutor-lms-content-drip/tutor-lms-content-drip.php
+          sed -i -E "s/^(Stable tag:[[:space:]]*).*/\1$VERSION/" dist/tutor-lms-content-drip/readme.txt
+          (
+            cd dist
+            zip -r tutor-lms-content-drip.zip tutor-lms-content-drip
+            unzip -t tutor-lms-content-drip.zip
+            unzip -Z1 tutor-lms-content-drip.zip | grep -x 'tutor-lms-content-drip/tutor-lms-content-drip.php'
+            sha256sum tutor-lms-content-drip.zip > tutor-lms-content-drip.zip.sha256
+          )
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mysqli
+          tools: wp-cli
+          coverage: none
+      - name: Validate packaged plugin ZIP in clean WordPress
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          wpdir=/tmp/tlcd-package-wp
+          mkdir -p "$wpdir"
+          wp core download --path="$wpdir"
+          wp config create --path="$wpdir" --dbname=wordpress --dbuser=root --dbpass=root --dbhost=127.0.0.1:3306
+          wp core install --path="$wpdir" --url=http://localhost --title=Test --admin_user=admin --admin_password=ci-only-password --admin_email=admin@example.test --skip-email
+          wp plugin install tutor --version=4.2.1 --activate --path="$wpdir"
+          wp plugin install "$GITHUB_WORKSPACE/dist/tutor-lms-content-drip.zip" --activate --path="$wpdir"
+          wp plugin is-active tutor-lms-content-drip --path="$wpdir"
+          test "$(wp plugin get tutor-lms-content-drip --field=version --path="$wpdir")" = "$VERSION"
+          wp eval-file "$GITHUB_WORKSPACE/tests/wp-integration.php" --path="$wpdir"
       - uses: actions/upload-artifact@v4
         with:
           name: tutor-lms-content-drip
-          path: dist/tutor-lms-content-drip.zip
-      - name: Publish tagged release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/tutor-lms-content-drip.zip --generate-notes
+          path: |
+            dist/tutor-lms-content-drip.zip
+            dist/tutor-lms-content-drip.zip.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [unit, integration, package]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !contains(github.event.head_commit.message, '[skip release]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.package.outputs.tag }}
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tutor-lms-content-drip
+          path: dist
+      - name: Publish only the tested package and commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test "$TAG" = "v$VERSION"
+          (cd dist && sha256sum -c tutor-lms-content-drip.zip.sha256)
+          test "$(unzip -p dist/tutor-lms-content-drip.zip tutor-lms-content-drip/tutor-lms-content-drip.php | sed -nE 's/^[[:space:]]*\*[[:space:]]*Version:[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p')" = "$VERSION"
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo "::notice::A newer main commit exists; not publishing superseded $GITHUB_SHA."
+            exit 0
+          fi
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null || true)
+          if [[ -z "$tagged" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null
+          fi
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          test "$tagged" = "$GITHUB_SHA"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Never overwrite published artifacts: verify the existing release is complete.
+            assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            grep -Fxq tutor-lms-content-drip.zip <<< "$assets"
+            grep -Fxq tutor-lms-content-drip.zip.sha256 <<< "$assets"
+            echo "::notice::Release $TAG already exists for $GITHUB_SHA."
+            exit 0
+          fi
+          gh release create "$TAG" \
+            dist/tutor-lms-content-drip.zip \
+            dist/tutor-lms-content-drip.zip.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,tagName,assets

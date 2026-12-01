@@ -23,4 +23,11 @@ tutorlms-content-drip/get-policy and tutorlms-content-drip/update-policy. Update
 ## Tests and scope
 PHP policy unit tests and WP/Tutor integration fixture are included. Initial scope is Tutor LMS Free lessons and quizzes. Browser-level, production theme, third-party integrations, REST/AJAX E2E and CertPSU need staging verification prior to production use.
 
+## Releases
+Push to `main` (or run **CI and package** manually on `main`). The workflow runs the existing PHP/JS tests and WordPress/Tutor integration before building the installable ZIP, then installs that exact ZIP into a clean WordPress and reruns the integration fixture. Only the final publish job has repository write permission; pull requests never publish.
+
+The first release uses the committed plugin header and matching Stable tag. Later releases automatically increment the patch version unless the header has been explicitly advanced beyond the latest release. The ZIP's header and readme are stamped in the build directory only. The tag points to the exact tested commit; reruns reuse an existing tag and never overwrite published release assets. Superseded main runs are not published. Include the opt-out marker `[skip release]` in a push commit message to run CI without publishing.
+
+Each GitHub Release includes `tutor-lms-content-drip.zip` and `tutor-lms-content-drip.zip.sha256`. Verify the checksum before installation or deployment.
+
 GPL-2.0-or-later.
