@@ -11,6 +11,7 @@
  */
 defined('ABSPATH') || exit;
 require_once __DIR__.'/src/Policy.php';
+require_once __DIR__.'/src/Quiz_State.php';
 require_once __DIR__.'/src/Plugin.php';
 require_once __DIR__.'/src/Admin.php';
 require_once __DIR__.'/src/Abilities.php';

@@ -103,3 +103,33 @@ tlcd_check(Plugin::config($course)===$old,'obsolete reservation not silently los
 $policy=Admin::update($course,['enabled'=>true,'plan'=>$plan,'rules'=>$rules,'reconcile_legacy'=>true]);
 tlcd_check(!is_wp_error($policy)&&count($policy['plan'])===4,'explicit reconciliation keeps only real topics');
 tlcd_check(Plugin::locked($l3,$student)&&Plugin::locked($q3,$student),'reconciliation does not unlock closed topic');
+
+
+// Disposable real Tutor quiz records. Strict mode must distinguish submitting
+// a quiz from satisfying its passing grade; 0 is a legitimate threshold/score.
+global $wpdb;
+$quizCourse=wp_insert_post(['post_type'=>'courses','post_title'=>'Quiz submission fixture','post_status'=>'publish','post_author'=>$admin->ID],true);
+$quizTopic=wp_insert_post(['post_type'=>'topics','post_title'=>'Quiz topic','post_parent'=>$quizCourse,'post_status'=>'publish'],true);
+$quiz=wp_insert_post(['post_type'=>'tutor_quiz','post_title'=>'Zero threshold pre-test','post_parent'=>$quizTopic,'post_status'=>'publish'],true);
+foreach ([$quizCourse,$quizTopic,$quiz] as $id) tlcd_check(is_int($id)&&$id>0,'quiz fixture created');
+update_post_meta($quizCourse,Plugin::META,['enabled'=>true,'rules'=>[$quizTopic=>['mode'=>'open']]]);
+update_post_meta($quiz,'tutor_quiz_option',['passing_grade'=>0]);
+$opts=(array)get_option('tutor_option',[]);
+update_option('tutor_option',array_replace($opts,['course_completion_process'=>'strict']));
+$attemptTable=$wpdb->prefix.'tutor_quiz_attempts';
+tlcd_check($wpdb->insert($attemptTable,['course_id'=>$quizCourse,'quiz_id'=>$quiz,'user_id'=>$student,'attempt_status'=>'attempt_started','attempt_started_at'=>'2026-01-01 10:00:00'])===1,'native started attempt seeded');
+$attemptId=(int)$wpdb->insert_id;
+tlcd_check(Plugin::quizState($quiz,$student)['state']==='quiz_in_progress','started zero threshold quiz is actionable not passed');
+tlcd_check(Plugin::stats($quizCourse,$student)['completed_count']===0&&!Plugin::eligible($quizCourse,$student),'started quiz does not count as completion');
+tlcd_check(is_wp_error(apply_filters('tutor_user_can_complete_course',true,$student,$quizCourse)),'completion action rejects a started quiz');
+tlcd_check(!apply_filters('tlcd_course_completion_allowed',true,$quizCourse,$student),'certificate eligibility rejects a started quiz');
+$wpdb->update($attemptTable,['attempt_status'=>'attempt_ended','result'=>'pass','total_marks'=>10,'earned_marks'=>0,'total_answered_questions'=>10,'attempt_ended_at'=>'2026-01-01 10:05:00'],['attempt_id'=>$attemptId]);
+tlcd_check(Plugin::quizState($quiz,$student)['passed'],'actual zero score submitted at 0% passes');
+tlcd_check(Plugin::stats($quizCourse,$student)['completed_count']===1&&Plugin::eligible($quizCourse,$student),'confirmed zero score submission permits strict completion');
+update_post_meta($quiz,'tutor_quiz_option',['passing_grade'=>70]);
+tlcd_check(Plugin::stats($quizCourse,$student)['completed_count']===1&&!Plugin::eligible($quizCourse,$student),'failed submitted quiz remains progress but blocks strict completion');
+$wpdb->insert($attemptTable,['course_id'=>$quizCourse,'quiz_id'=>$quiz,'user_id'=>$student,'attempt_status'=>'attempt_started','attempt_started_at'=>'2026-01-02 10:00:00']);
+tlcd_check(!Plugin::quizState($quiz,$student)['passed']&&!Plugin::eligible($quizCourse,$student),'started retry cannot satisfy strict assessment');
+update_post_meta($quiz,'tutor_quiz_option',['passing_grade'=>0]);
+tlcd_check(Plugin::quizState($quiz,$student)['passed']&&Plugin::eligible($quizCourse,$student),'previous valid pass survives a later started retry');
+update_option('tutor_option',$opts);

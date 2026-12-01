@@ -2,7 +2,6 @@
 declare(strict_types=1);
 namespace TutorLMS\ContentDrip;
 use Tutor\Models\EnrollmentModel;
-use Tutor\Models\QuizModel;
 defined('ABSPATH') || exit;
 
 final class Plugin {
@@ -222,8 +221,33 @@ final class Plugin {
         return $summary;
     }
 
-    /** Preserve native Tutor activity semantics; count only released published items. */
-    public static function stats(int $course,int $user): array {
+    /** Shared quiz state for the theme, progress and completion eligibility. */
+    public static function quizState(int $quiz,int $user): array {
+        $course=self::topicCourse(self::itemTopic($quiz));
+        if (!$course||get_post_type($quiz)!=='tutor_quiz'||!$user) return Quiz_State::evaluate([],0);
+        return self::quizStates($course,$user,[$quiz])[$quiz];
+    }
+    private static function quizStates(int $course,int $user,array $quizzes): array {
+        global $wpdb;
+        $quizzes=array_values(array_unique(array_map('intval',$quizzes)));
+        if (!$quizzes) return [];
+        $marks=implode(',',array_fill(0,count($quizzes),'%d'));
+        $args=array_merge([$course,$user],$quizzes);
+        $rows=$wpdb->get_results($wpdb->prepare(
+            "SELECT quiz_id,attempt_status,result,total_marks,earned_marks,total_answered_questions,attempt_ended_at
+             FROM {$wpdb->prefix}tutor_quiz_attempts WHERE course_id=%d AND user_id=%d AND quiz_id IN ($marks)",...$args),ARRAY_A);
+        $available=is_array($rows)&&!$wpdb->last_error;
+        $groups=[];
+        if ($available) foreach ($rows as $row) $groups[(int)$row['quiz_id']][]=$row;
+        $states=[];
+        foreach ($quizzes as $quiz) {
+            $states[$quiz]=Quiz_State::evaluate($groups[$quiz]??[],(float)tutor_utils()->get_quiz_option($quiz,'passing_grade',0));
+            $states[$quiz]['available']=$available;
+        }
+        return $states;
+    }
+    /** Count confirmed submissions in progress; strict eligibility requires passes. */
+    public static function stats(int $course,int $user,bool $requirePassedQuizzes=false): array {
         $cfg=self::config($course);
         $topics=self::topics($course);
         $items=tutor_utils()->get_course_contents_by_id($course)?:[];
@@ -243,12 +267,8 @@ final class Plugin {
             elseif ($item->post_type==='tutor_quiz') $quizzes[]=(int)$item->ID;
             elseif ($item->post_type==='tutor_assignments'&&tutor_utils()->is_assignment_submitted($item->ID,$user)) $completed++;
         }
-        if ($quizzes) {
-            global $wpdb;
-            $marks=implode(',',array_fill(0,count($quizzes),'%d'));
-            $args=array_merge([$user,QuizModel::ATTEMPT_STARTED],$quizzes);
-            $completed+=(int)$wpdb->get_var($wpdb->prepare(
-                "SELECT COUNT(DISTINCT quiz_id) FROM {$wpdb->prefix}tutor_quiz_attempts WHERE user_id=%d AND attempt_status!=%s AND quiz_id IN ($marks)",...$args));
+        foreach (self::quizStates($course,$user,$quizzes) as $state) {
+            if ($state['available']&&($requirePassedQuizzes?$state['passed']:$state['submitted'])) $completed++;
         }
         if (is_array($cfg['plan']??null)) {
             $summary=Policy::summarizePlan($cfg['plan'],$counts);
@@ -264,7 +284,8 @@ final class Plugin {
     public static function eligible(int $course,int $user): bool {
         if (!self::enabled($course)) return true;
         if (!$user) return false;
-        $s=self::stats($course,$user);
+        $strict=tutor_utils()->get_option('course_completion_process')==='strict';
+        $s=self::stats($course,$user,$strict);
         return $s['total_count']>0&&$s['completed_count']===$s['total_count'];
     }
     public static function completionFilter($ok,$user,$course) {

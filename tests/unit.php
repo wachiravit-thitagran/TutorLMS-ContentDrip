@@ -1,6 +1,8 @@
 <?php
 define('ABSPATH',__DIR__);
 require __DIR__.'/../src/Policy.php';
+require __DIR__.'/../src/Quiz_State.php';
+use TutorLMS\ContentDrip\Quiz_State;
 use TutorLMS\ContentDrip\Policy;
 function check($ok,string $name):void {
     if (!$ok) throw new RuntimeException($name);
@@ -44,3 +46,22 @@ check(Policy::releaseStatus(['mode'=>'scheduled','release_at'=>200],199,null)===
 check(Policy::releaseStatus(['mode'=>'enrollment','days'=>7],100,100)['release_at']===100+7*86400,'relative decision includes learner opening time');
 check(Policy::releaseStatus(['mode'=>'enrollment','days'=>7],999999,null)['release_at']===null,'relative decision with no enrollment has no opening date');
 check(Policy::releaseStatus(['mode'=>'manual'],100,null)['release_at']===null,'manual lock has no fabricated opening date');
+
+$started=['attempt_status'=>'attempt_started','result'=>null,'earned_marks'=>null,'total_marks'=>null,'attempt_ended_at'=>null];
+$zero=['attempt_status'=>'attempt_ended','result'=>'pass','earned_marks'=>0,'total_marks'=>10,'total_answered_questions'=>10,'attempt_ended_at'=>'2026-01-01 12:00:00'];
+check(Quiz_State::evaluate([$started],0)['state']==='quiz_in_progress'&&!Quiz_State::evaluate([$started],0)['submitted'],'zero threshold does not pass a started attempt');
+check(Quiz_State::evaluate([$zero],0)['passed']&&Quiz_State::evaluate([$zero],0)['submitted'],'zero score submitted at zero threshold passes');
+check(Quiz_State::evaluate([$zero,$started],0)['passed'],'later started retry cannot erase a previous pass');
+$failed=array_replace($zero,['result'=>'fail','earned_marks'=>2]);
+check(Quiz_State::evaluate([$failed,$started],70)['state']==='quiz_in_progress'&&!Quiz_State::evaluate([$failed,$started],70)['passed'],'started retry cannot pass after an earlier failure');
+check(Quiz_State::evaluate([$failed],70)['submitted']&&!Quiz_State::evaluate([$failed],70)['passed'],'failed submission is counted separately from passing');
+$pending=array_replace($zero,['attempt_status'=>'review_required','result'=>'pending']);
+check(Quiz_State::evaluate([$pending],0)['state']==='quiz_pending'&&!Quiz_State::evaluate([$pending],0)['passed'],'pending review cannot pass at zero threshold');
+$abandoned=array_replace($zero,['result'=>null,'total_answered_questions'=>0]);
+check(!Quiz_State::evaluate([$abandoned],0)['submitted'],'ungraded abandoned attempt is not a submission');
+$timedout=array_replace($abandoned,['attempt_status'=>'attempt_timeout']);
+check(!Quiz_State::evaluate([$timedout],0)['passed'],'ungraded timeout cannot pass at zero threshold');
+$legacy=array_replace($zero,['result'=>null]);
+check(Quiz_State::evaluate([$legacy],0)['passed'],'legacy ended answered attempt with zero marks may pass');
+check(!Quiz_State::evaluate([array_replace($zero,['attempt_ended_at'=>null])],0)['passed'],'missing completion timestamp cannot pass');
+check(!Quiz_State::evaluate([array_replace($zero,['earned_marks'=>null])],0)['passed'],'missing score is not zero score');
