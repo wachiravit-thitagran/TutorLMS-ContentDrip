@@ -14,6 +14,19 @@ final class Abilities {
         $course=(int)($input['course_id']??0);
         return get_post_type($course)==='courses'&&current_user_can('edit_post',$course);
     }
+    public static function canInspectQuiz(array $input): bool {
+        return is_user_logged_in()&&current_user_can('manage_options')&&self::permitted($input);
+    }
+    public static function inspectQuiz(array $input) {
+        if (!self::canInspectQuiz($input)) return new \WP_Error('tlcd_forbidden','Quiz inspection requires a course administrator.');
+        $course=(int)($input['course_id']??0);$quiz=(int)($input['quiz_id']??0);$user=(int)($input['user_id']??0);
+        if (!get_userdata($user)||get_post_type($quiz)!=='tutor_quiz'||Plugin::topicCourse(Plugin::itemTopic($quiz))!==$course)
+            return new \WP_Error('tlcd_invalid_quiz_scope','Quiz or learner does not match the requested course scope.');
+        return ['course_id'=>$course,'quiz_id'=>$quiz,'user_id'=>$user,'assessment'=>Plugin::quizState($quiz,$user),
+            'passing_grade'=>(float)tutor_utils()->get_quiz_option($quiz,'passing_grade',0),
+            'release'=>Plugin::decision($quiz,$user,false),'course_progress'=>Plugin::stats($course,$user),
+            'completion_policy_allows'=>Plugin::eligible($course,$user)];
+    }
     public static function init(): void {
         if (!function_exists('wp_register_ability')) return;
         $schema=['type'=>'object','properties'=>['course_id'=>['type'=>'integer','minimum'=>1]],'required'=>['course_id'],'additionalProperties'=>false];
@@ -25,6 +38,13 @@ final class Abilities {
                 return ['course_id'=>$id,'policy'=>Plugin::config($id),'topics'=>array_map(static fn($p)=>['id'=>(int)$p->ID,'title'=>$p->post_title,'actual_activities'=>$curriculum['counts'][(int)$p->ID]],$curriculum['topics']),'plan_summary'=>Plugin::planSummary($id)];
             },
             'meta'=>['show_in_rest'=>true,'mcp'=>['public'=>true,'type'=>'tool'],'annotations'=>['readonly'=>true,'destructive'=>false,'idempotent'=>true]],
+        ]);
+        wp_register_ability('tutorlms-content-drip/get-learner-quiz-state',[
+            'label'=>'Inspect effective quiz state','description'=>'Read the shared submission and passing decision for one course, quiz and learner. Distinguishes an unfinished 0% pre-test from a submitted zero score. No writes.',
+            'category'=>'tutorlms-content-drip',
+            'input_schema'=>['type'=>'object','properties'=>['course_id'=>['type'=>'integer','minimum'=>1],'quiz_id'=>['type'=>'integer','minimum'=>1],'user_id'=>['type'=>'integer','minimum'=>1]],'required'=>['course_id','quiz_id','user_id'],'additionalProperties'=>false],
+            'output_schema'=>['type'=>'object','additionalProperties'=>true],'permission_callback'=>[self::class,'canInspectQuiz'],'execute_callback'=>[self::class,'inspectQuiz'],
+            'meta'=>['mcp'=>['public'=>true,'type'=>'tool'],'annotations'=>['readonly'=>true,'destructive'=>false,'idempotent'=>true]],
         ]);
         $schema['properties']['policy']=['type'=>'object','properties'=>[
             'enabled'=>['type'=>'boolean'],'expected_topics'=>['type'=>'integer','minimum'=>0,'maximum'=>1000],

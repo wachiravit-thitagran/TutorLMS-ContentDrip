@@ -133,3 +133,11 @@ tlcd_check(!Plugin::quizState($quiz,$student)['passed']&&!Plugin::eligible($quiz
 update_post_meta($quiz,'tutor_quiz_option',['passing_grade'=>0]);
 tlcd_check(Plugin::quizState($quiz,$student)['passed']&&Plugin::eligible($quizCourse,$student),'previous valid pass survives a later started retry');
 update_option('tutor_option',$opts);
+
+$inspect=['course_id'=>$quizCourse,'quiz_id'=>$quiz,'user_id'=>$student];
+$diagnostic=TutorLMS\ContentDrip\Abilities::inspectQuiz($inspect);
+tlcd_check(!is_wp_error($diagnostic)&&$diagnostic['assessment']['passed']&&$diagnostic['passing_grade']===0.0,'diagnostic returns the same effective assessment decision');
+tlcd_check(is_wp_error(TutorLMS\ContentDrip\Abilities::inspectQuiz(array_replace($inspect,['course_id'=>$course]))),'diagnostic rejects foreign quiz');
+wp_set_current_user($student);
+tlcd_check(is_wp_error(TutorLMS\ContentDrip\Abilities::inspectQuiz($inspect)),'student cannot inspect administrative quiz state');
+wp_set_current_user($admin->ID);
