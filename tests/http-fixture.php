@@ -28,8 +28,16 @@ function native_policy(int $course,array $rules):void {
 }
 function native_enroll(int $course,int $user):void {
     wp_set_current_user($user);
-    native_check(EnrollmentModel::do_enroll($course,0,$user)>0,'native enrollment created');
-    native_check((bool)EnrollmentModel::is_enrolled($course,$user),'Tutor recognizes enrollment');
+    $id=EnrollmentModel::do_enroll($course,0,$user);
+    native_check($id>0,'native enrollment created');
+    // Tutor 4.2.1 memoizes the earlier enrollment miss for this PHP request.
+    // Verify the native persisted record here, then verify the native lookup
+    // in a fresh WP-CLI request before exercising HTTP routes.
+    $record=get_post($id);
+    native_check($record && $record->post_type===EnrollmentModel::POST_TYPE
+        && $record->post_status===EnrollmentModel::STATUS_COMPLETED
+        && (int)$record->post_parent===$course && (int)$record->post_author===$user,
+        'native enrollment record persisted with correct status and ownership');
 }
 $phase=getenv('TLCD_TEST_PHASE');
 $file=getenv('TLCD_FIXTURE_FILE');
@@ -88,6 +96,9 @@ if (preg_match('/^open-([2-4])$/',$phase,$match)) {
     return;
 }
 if (preg_match('/^check-([0-4])$/',$phase,$match)) {
+    native_check((bool)EnrollmentModel::is_enrolled($c,$u),'Tutor recognizes learner enrollment in a fresh request');
+    native_check((bool)EnrollmentModel::is_enrolled($c,$other),'Tutor recognizes second learner enrollment');
+    native_check((bool)EnrollmentModel::is_enrolled($m['quiz_course'],$u),'Tutor recognizes quiz course enrollment');
     $n=(int)$match[1];$stats=tutor_utils()->get_course_completed_percent($c,$u,true);
     native_check((int)$stats['total_count']===4 && (int)$stats['completed_count']===$n
         && (int)$stats['completed_percent']===$n*25,'native progress '.($n*25).'%');
