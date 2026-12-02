@@ -128,7 +128,13 @@ with tempfile.TemporaryDirectory(prefix="tlcd-http-") as temp:
             expect(rest("topics", course_id=m["course"]), 403, "locked aggregate topic endpoint")
             expect(rest("course-contents/" + str(m["course"])), 403, "locked aggregate curriculum endpoint")
             code, body = ajax("tutor_complete_course", course_id=m["course"])
-            check(400 <= code < 500 and json.loads(body)["success"] is False, "early native course completion rejected")
+            # Tutor LMS 4.2.1 JsonResponse::response_bad_request uses
+            # {status_code, message, data} with no 'success' field.
+            denied = json.loads(body)
+            check(code == 400 and denied.get("status_code") == 400
+                  and isinstance(denied.get("message"), str) and denied["message"]
+                  and denied.get("data") is None,
+                  "early native course completion rejected with Tutor error schema")
             phase("check-0")
             for i in range(4):
                 if i:
