@@ -65,3 +65,9 @@ $legacy=array_replace($zero,['result'=>null]);
 check(Quiz_State::evaluate([$legacy],0)['passed'],'legacy ended answered attempt with zero marks may pass');
 check(!Quiz_State::evaluate([array_replace($zero,['attempt_ended_at'=>null])],0)['passed'],'missing completion timestamp cannot pass');
 check(!Quiz_State::evaluate([array_replace($zero,['earned_marks'=>null])],0)['passed'],'missing score is not zero score');
+
+check(!Policy::released(['mode'=>'manual','manual_open'=>false],999999,null),'manual closure remains locked');
+check(!Policy::released(['mode'=>'scheduled','release_at'=>200],199,1),'old enrollment cannot bypass absolute schedule');
+check(Policy::released(['mode'=>'scheduled','release_at'=>200],200,null),'absolute schedule independent of enrollment');
+check(Policy::progress(4,4,4,4,4,true)['completed_percent']<100,'closed topic cannot report 100 from stale completion');
+check(Policy::progress(4,4,4,4,4,false)['completed_percent']===100,'all released and completed topics permit 100');
