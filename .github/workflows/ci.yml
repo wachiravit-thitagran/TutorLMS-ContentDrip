@@ -14,6 +14,7 @@ jobs:
   unit:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         php: ['8.1', '8.2', '8.3', '8.4', '8.5']
     steps:
@@ -193,6 +194,8 @@ jobs:
           # Use the same release creation flow as the other BIA plugins.
           # Existing tags must still point to the tested commit.
           tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null || true)
+          # Missing tags may return a JSON API error; that is not a commit SHA.
+          [[ "$tagged" =~ ^[0-9a-f]{40}$ ]] || tagged=''
           if [[ -n "$tagged" && "$tagged" != "$GITHUB_SHA" ]]; then
             echo "::error::Tag $TAG is already bound to $tagged, not $GITHUB_SHA"
             exit 1
@@ -212,6 +215,7 @@ jobs:
           tagged=''
           for attempt in {1..6}; do
             tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha 2>/dev/null || true)
+            [[ "$tagged" =~ ^[0-9a-f]{40}$ ]] || tagged=''
             if [[ -n "$tagged" ]]; then break; fi
             sleep 2
           done
