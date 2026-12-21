@@ -82,3 +82,16 @@ $topic[1]['completed']=true;
 check(Policy::videoGate($topic,3)===0,'post-test opens after the video lesson completes');
 check(Policy::videoGate($topic,5)===0,'lesson without video never gates a quiz');
 check(Policy::videoGate($topic,99)===0,'quiz outside the topic list is not gated here');
+
+// Watch time: heartbeats every ~10s while playing; credit is wall time capped per beat.
+$w=Policy::watchBeat([],1000);
+check($w['sec']===0,'first beat only starts the clock');
+$w=Policy::watchBeat($w,1010);
+check($w['sec']===10,'beat 10s later credits 10s');
+$w=Policy::watchBeat($w,1310);
+check($w['sec']===20,'gap after a pause credits at most one beat');
+$w=Policy::watchBeat($w,1305);
+check($w['sec']===20&&$w['at']===1305,'clock going backwards credits nothing');
+check(!Policy::watchedEnough(20,275.0),'seeking to the end of a 275s video is not enough');
+check(Policy::watchedEnough(220,275.0),'80% of the duration counts as watched');
+check(!Policy::watchedEnough(500,0.0),'unknown duration fails closed');

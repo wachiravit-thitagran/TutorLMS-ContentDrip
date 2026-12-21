@@ -69,6 +69,22 @@ final class Policy {
         return 0;
     }
 
+    /**
+     * Server-side watch clock. Each heartbeat arrives while the video plays (~every BEAT seconds);
+     * credit the wall time since the previous one, capped at one beat so pauses and seeking add nothing.
+     */
+    public const BEAT = 10;
+    public static function watchBeat(array $state, int $now): array {
+        $sec=(int)($state['sec']??0);
+        $last=(int)($state['at']??0);
+        if ($last>0&&$now>$last) $sec+=min($now-$last,self::BEAT);
+        return ['sec'=>$sec,'at'=>$now];
+    }
+    /** ponytail: fixed 80% leaves room for a missed beat per pause; 2x playback falls short by design. */
+    public static function watchedEnough(int $sec, float $duration): bool {
+        return $duration>0&&$sec>=0.8*$duration;
+    }
+
     /** Reserve planned activities, including at least one for each missing topic. */
     public static function progress(int $actual, int $completed, int $actualTopics, int $expectedTopics, int $expectedActivities, bool $locked): array {
         $total = max($actual+max(0,$expectedTopics-$actualTopics),$expectedActivities,$actual);

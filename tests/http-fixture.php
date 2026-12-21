@@ -79,10 +79,22 @@ if ($phase==='setup') {
         'question_mark'=>10,'question_order'=>1])===1,'native quiz question created');
     native_policy($qc,[$qt=>['mode'=>'manual']]);
     native_enroll($qc,$student);
+    $vc=native_post('courses','CI video course',0,$admin->ID);
+    update_post_meta($vc,'_tutor_is_public_course','yes');
+    update_post_meta($vc,\TUTOR\Course::COURSE_PRICE_TYPE_META,'free');
+    $vt=native_post('topics','CI video topic',$vc,$admin->ID);
+    $vl=native_post('lesson','CI video lesson',$vt,$admin->ID,'',1);
+    update_post_meta($vl,'_video',['source'=>'youtube','source_youtube'=>'https://www.youtube.com/watch?v=ci','poster'=>'',
+        'runtime'=>['hours'=>'00','minutes'=>'05','seconds'=>'00']]);
+    $vq=native_post('tutor_quiz','CI post-test',$vt,$admin->ID,'',2);
+    wp_set_current_user($admin->ID);
+    native_check(!is_wp_error(Admin::update($vc,['enabled'=>true,'require_video'=>true,'rules'=>[$vt=>['mode'=>'open']]])),'saved require_video policy');
+    native_enroll($vc,$student);
     $manifest=['course'=>$course,'course_url'=>get_permalink($course),'topics'=>$topics,'lessons'=>$lessons,
         'lesson_urls'=>array_map('get_permalink',$lessons),'markers'=>$markers,'student'=>$student,
         'other'=>$other,'quiz'=>$q,'quiz_course'=>$qc,'quiz_topic'=>$qt,'quiz_url'=>get_permalink($q),
-        'ajax'=>admin_url('admin-ajax.php'),'rest'=>rest_url('tutor/v1/'),'nonce_name'=>tutor()->nonce];
+        'ajax'=>admin_url('admin-ajax.php'),'rest'=>rest_url('tutor/v1/'),'nonce_name'=>tutor()->nonce,
+        'video_lesson'=>$vl,'video_url'=>get_permalink($vl),'video_quiz_url'=>get_permalink($vq)];
     native_check(file_put_contents($file,wp_json_encode($manifest))!==false,'wrote fixture manifest');
     return;
 }
@@ -153,6 +165,16 @@ if($phase==='quiz-locked'||$phase==='quiz-started'){
         native_check(!$state['passed']&&!$state['submitted'],'started quiz does not pass at zero threshold');
     }
     native_check(!Plugin::eligible($m['quiz_course'],$u),'unsubmitted quiz cannot complete course');
+    return;
+}
+if(preg_match('/^video-watched-(\d+)$/',$phase,$match)){
+    // Stand in for minutes of heartbeats; the HTTP calls that follow add at most 10 s more.
+    update_user_meta($u,'_tlcd_watch_'.$m['video_lesson'],['sec'=>(int)$match[1],'at'=>time()-10]);
+    return;
+}
+if($phase==='video-skipped'||$phase==='video-completed'){
+    native_check((bool)tutor_utils()->is_completed_lesson($m['video_lesson'],$u)===($phase==='video-completed'),
+        'video lesson completes only after enough counted play time');
     return;
 }
 throw new RuntimeException('Unknown test phase');

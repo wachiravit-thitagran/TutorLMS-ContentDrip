@@ -30,7 +30,9 @@ final class Plugin {
         foreach (array_merge(['topics'],self::TYPES) as $type)
             add_filter('rest_prepare_'.$type,[self::class,'redactRest'],PHP_INT_MAX,3);
         add_action('template_redirect',[self::class,'noCache'],1);
-        add_action('wp_footer',[self::class,'videoNotice']);
+        add_action('wp_footer',[self::class,'videoFooter']);
+        add_action('wp_ajax_tlcd_watch_beat',[self::class,'watchBeat']);
+        add_action('wp_ajax_sync_video_playback',[self::class,'videoSync'],1);
         add_filter('tlcd_course_completion_allowed',static fn($ok,$course,$user)=>$ok && self::eligible((int)$course,(int)$user),10,3);
     }
     public static function config(int $course): array {
@@ -166,10 +168,49 @@ final class Plugin {
         wp_safe_redirect(add_query_arg('tlcd_watch','1',get_permalink($lesson)));
         exit;
     }
-    public static function videoNotice(): void {
-        if (empty($_GET['tlcd_watch'])||!is_singular('lesson')) return;
-        echo '<div role="alert" class="tlcd-video-notice" style="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:99999;max-width:90vw;padding:12px 20px;border-radius:8px;background:#fff4e5;color:#663c00;border:1px solid #f5c26b;box-shadow:0 4px 16px rgba(0,0,0,.15)">'
-            .esc_html(self::text(__('Watch the lesson video to the end before taking the quiz.',self::DOMAIN),'กรุณาดูวิดีโอบทเรียนให้จบก่อน แล้วจึงทำแบบทดสอบ')).'</div>';
+    public static function videoFooter(): void {
+        if (!is_singular('lesson')) return;
+        if (!empty($_GET['tlcd_watch']))
+            echo '<div role="alert" class="tlcd-video-notice" style="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:99999;max-width:90vw;padding:12px 20px;border-radius:8px;background:#fff4e5;color:#663c00;border:1px solid #f5c26b;box-shadow:0 4px 16px rgba(0,0,0,.15)">'
+                .esc_html(self::text(__('Watch the lesson video to the end before taking the quiz.',self::DOMAIN),'กรุณาดูวิดีโอบทเรียนให้จบก่อน แล้วจึงทำแบบทดสอบ')).'</div>';
+        $lesson=(int)get_queried_object_id();
+        if (!is_user_logged_in()||!self::requiresVideo($lesson)||!self::hasVideo($lesson)) return;
+        // Heartbeat while Tutor's player (window.TutorLessonPlayer, a Plyr instance) is playing in a visible tab.
+        $data=wp_json_encode(['url'=>admin_url('admin-ajax.php'),'body'=>['action'=>'tlcd_watch_beat','lesson_id'=>$lesson,'nonce'=>wp_create_nonce('tlcd_watch')],'every'=>Policy::BEAT*1000],JSON_HEX_TAG);
+        echo '<script>(function(c){setInterval(function(){var p=window.TutorLessonPlayer;'
+            .'if(p&&p.playing&&!document.hidden)fetch(c.url,{method:"POST",credentials:"same-origin",body:new URLSearchParams(c.body)});},c.every);})('.$data.');</script>';
+    }
+    /** Heartbeat from our footer script. */
+    public static function watchBeat(): void {
+        if (!check_ajax_referer('tlcd_watch','nonce',false)) wp_send_json_error(null,403);
+        self::recordWatch(self::inputId('lesson_id'));
+        wp_send_json_success();
+    }
+    /**
+     * Runs before Tutor's own sync_video_playback handler. Tutor's syncs also count as heartbeats;
+     * an end-of-video signal without enough counted play time is dropped, so Tutor only saves the position.
+     */
+    public static function videoSync(): void {
+        if (!tutor_utils()->is_nonce_verified('post')) return; // Tutor rejects it next.
+        $sec=self::recordWatch(self::inputId('post_id'));
+        $ended=filter_var(wp_unslash($_POST['is_ended']??false),FILTER_VALIDATE_BOOLEAN);
+        // The player's duration is client input: never let it lower the lesson's saved runtime (same parsing as Tutor's Lesson.php).
+        $video=(array)tutor_utils()->get_video(self::inputId('post_id'));
+        $r=is_array($video['runtime']??null)?$video['runtime']:[];
+        $saved=absint($r['hours']??0)*HOUR_IN_SECONDS+absint($r['minutes']??0)*MINUTE_IN_SECONDS+absint($r['seconds']??0);
+        $sent=isset($_POST['duration'])&&is_numeric($_POST['duration'])?(float)$_POST['duration']:0.0;
+        $duration=max((float)($saved?:absint($video['duration_sec']??0)),$sent);
+        if ($sec!==null&&$ended&&!Policy::watchedEnough($sec,$duration)) unset($_POST['is_ended']);
+    }
+    /** Seconds of play counted for the current learner, or null when the gate does not apply. */
+    private static function recordWatch(int $lesson): ?int {
+        $user=get_current_user_id();
+        if (!$user||!$lesson||!self::requiresVideo($lesson)||!self::hasVideo($lesson)
+            ||!tutor_utils()->has_enrolled_content_access('lesson',$lesson)) return null;
+        $key='_tlcd_watch_'.$lesson;
+        $state=Policy::watchBeat((array)get_user_meta($user,$key,true),time());
+        update_user_meta($user,$key,$state);
+        return $state['sec'];
     }
     private static function denyPage(array $decision): void {
         if (!defined('DONOTCACHEPAGE')) define('DONOTCACHEPAGE',true);
