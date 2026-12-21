@@ -56,6 +56,19 @@ final class Policy {
             'actual_activities'=>$actual,'missing_activities'=>max(0,$total-$actual),'missing_topics'=>count($pending)];
     }
 
+    /**
+     * First video lesson placed before $target in topic order that the learner has not completed, else 0.
+     * Tutor marks a video lesson complete when its player reports the end of playback.
+     */
+    public static function videoGate(array $items, int $target): int {
+        $pending=0;
+        foreach ($items as $item) {
+            if ((int)$item['id']===$target) return $pending;
+            if (!$pending&&$item['type']==='lesson'&&!empty($item['video'])&&empty($item['completed'])) $pending=(int)$item['id'];
+        }
+        return 0;
+    }
+
     /** Reserve planned activities, including at least one for each missing topic. */
     public static function progress(int $actual, int $completed, int $actualTopics, int $expectedTopics, int $expectedActivities, bool $locked): array {
         $total = max($actual+max(0,$expectedTopics-$actualTopics),$expectedActivities,$actual);

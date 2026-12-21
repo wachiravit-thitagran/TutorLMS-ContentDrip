@@ -30,6 +30,7 @@ final class Plugin {
         foreach (array_merge(['topics'],self::TYPES) as $type)
             add_filter('rest_prepare_'.$type,[self::class,'redactRest'],PHP_INT_MAX,3);
         add_action('template_redirect',[self::class,'noCache'],1);
+        add_action('wp_footer',[self::class,'videoNotice']);
         add_filter('tlcd_course_completion_allowed',static fn($ok,$course,$user)=>$ok && self::eligible((int)$course,(int)$user),10,3);
     }
     public static function config(int $course): array {
@@ -134,7 +135,41 @@ final class Plugin {
         return $title.' — '.$label;
     }
     public static function lessonComplete($ok,$user,$item): bool {
-        return (bool)$ok&&!self::locked((int)$item,(int)$user,false);
+        // With require_video, a video lesson completes only through Tutor's own end-of-playback sync.
+        return (bool)$ok&&!self::locked((int)$item,(int)$user,false)&&!(self::requiresVideo((int)$item)&&self::hasVideo((int)$item));
+    }
+    public static function requiresVideo(int $item): bool {
+        $course=self::topicCourse(self::itemTopic($item));
+        $cfg=$course?self::config($course):[];
+        return !empty($cfg['enabled'])&&!empty($cfg['require_video']);
+    }
+    /** Same rule Tutor uses: a lesson has a video unless its source is empty or '-1'. */
+    public static function hasVideo(int $lesson): bool {
+        $video=tutor_utils()->get_video($lesson);
+        return is_array($video)&&!empty($video['source'])&&$video['source']!=='-1';
+    }
+    /** Video lesson the learner must finish before this quiz opens, or 0. */
+    public static function videoBlocker(int $quiz,int $user,bool $editorBypass=true): int {
+        if (get_post_type($quiz)!=='tutor_quiz'||!self::requiresVideo($quiz)) return 0;
+        $course=self::topicCourse(self::itemTopic($quiz));
+        if ($editorBypass&&self::editor($course,$user)) return 0;
+        $items=[];
+        foreach (tutor_utils()->get_course_contents_by_topic(self::itemTopic($quiz),-1)->posts as $post) {
+            $lesson=$post->post_type==='lesson';
+            $items[]=['id'=>(int)$post->ID,'type'=>$post->post_type,'video'=>$lesson&&self::hasVideo((int)$post->ID),
+                'completed'=>$lesson&&$user&&tutor_utils()->is_completed_lesson((int)$post->ID,$user)];
+        }
+        return Policy::videoGate($items,$quiz);
+    }
+    private static function sendToVideo(int $lesson): void {
+        nocache_headers();
+        wp_safe_redirect(add_query_arg('tlcd_watch','1',get_permalink($lesson)));
+        exit;
+    }
+    public static function videoNotice(): void {
+        if (empty($_GET['tlcd_watch'])||!is_singular('lesson')) return;
+        echo '<div role="alert" class="tlcd-video-notice" style="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:99999;max-width:90vw;padding:12px 20px;border-radius:8px;background:#fff4e5;color:#663c00;border:1px solid #f5c26b;box-shadow:0 4px 16px rgba(0,0,0,.15)">'
+            .esc_html(self::text(__('Watch the lesson video to the end before taking the quiz.',self::DOMAIN),'กรุณาดูวิดีโอบทเรียนให้จบก่อน แล้วจึงทำแบบทดสอบ')).'</div>';
     }
     private static function denyPage(array $decision): void {
         if (!defined('DONOTCACHEPAGE')) define('DONOTCACHEPAGE',true);
@@ -152,6 +187,8 @@ final class Plugin {
     public static function quizStart($quiz,$user): void {
         $decision=self::decision((int)$quiz,(int)$user,false);
         if ($decision['locked']) self::denyPage($decision);
+        $lesson=self::videoBlocker((int)$quiz,(int)$user,false);
+        if ($lesson) self::sendToVideo($lesson);
     }
     public static function quizFinish($attempt,$quiz,$user): void {self::quizStart($quiz,$user);}
     private static function inputId(string $key): int {
@@ -170,6 +207,8 @@ final class Plugin {
         if (is_singular(array_merge(['topics'],self::TYPES))) {
             $decision=self::decision((int)get_queried_object_id(),$user);
             if ($decision['locked']) self::denyPage($decision);
+            $lesson=self::videoBlocker((int)get_queried_object_id(),$user);
+            if ($lesson) self::sendToVideo($lesson);
         }
         $a=isset($_POST['tutor_action'])&&is_string($_POST['tutor_action'])?sanitize_key(wp_unslash($_POST['tutor_action'])):'';
         if (in_array($a,['tutor_start_quiz','tutor_finish_quiz_attempt','tutor_answering_quiz_question','tutor_complete_lesson'],true))
@@ -184,6 +223,10 @@ final class Plugin {
         foreach (self::inputItems($user) as $id) if ($id&&self::locked($id,$user)) {
             nocache_headers();
             wp_send_json_error(['message'=>self::message(),'code'=>'tlcd_locked'],403);
+        }
+        foreach (self::inputItems($user) as $id) if ($id&&self::videoBlocker($id,$user)) {
+            nocache_headers();
+            wp_send_json_error(['message'=>self::text(__('Watch the lesson video to the end before taking the quiz.',self::DOMAIN),'กรุณาดูวิดีโอบทเรียนให้จบก่อน แล้วจึงทำแบบทดสอบ'),'code'=>'tlcd_watch_video'],403);
         }
     }
     public static function noCache(): void {

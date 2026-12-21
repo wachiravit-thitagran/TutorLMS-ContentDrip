@@ -68,7 +68,7 @@ final class Admin {
             return new \WP_Error('tlcd_forbidden','You cannot manage this course.');
         $curriculum=Plugin::curriculum($course);
         $topics=$curriculum['topics'];$old=Plugin::config($course);
-        $cfg=['enabled'=>!empty($input['enabled']),'rules'=>[]];
+        $cfg=['enabled'=>!empty($input['enabled']),'require_video'=>!empty($input['require_video']),'rules'=>[]];
         $explicitPlan=array_key_exists('plan',$input)||($input['plan_mode']??'')==='per_topic';
         if ($explicitPlan) {
             $rows=$input['plan']??[];

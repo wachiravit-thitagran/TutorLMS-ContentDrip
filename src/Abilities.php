@@ -47,7 +47,7 @@ final class Abilities {
             'meta'=>['mcp'=>['public'=>true,'type'=>'tool'],'annotations'=>['readonly'=>true,'destructive'=>false,'idempotent'=>true]],
         ]);
         $schema['properties']['policy']=['type'=>'object','properties'=>[
-            'enabled'=>['type'=>'boolean'],'expected_topics'=>['type'=>'integer','minimum'=>0,'maximum'=>1000],
+            'enabled'=>['type'=>'boolean'],'require_video'=>['type'=>'boolean','description'=>'Keep a quiz closed until the learner finishes every earlier video lesson in its topic.'],'expected_topics'=>['type'=>'integer','minimum'=>0,'maximum'=>1000],
             'expected_activities'=>['type'=>'integer','minimum'=>0,'maximum'=>100000],
             'reconcile_legacy'=>['type'=>'boolean','description'=>'Explicitly confirm replacing obsolete reserved topics or aggregate targets with the real curriculum. May increase progress.'],
             'plan'=>['type'=>'array','maxItems'=>1000,'description'=>'Activity targets for actual published Tutor LMS topics only. Create topics in Course Builder; existing topics not included are counted automatically. Totals are derived.','items'=>[

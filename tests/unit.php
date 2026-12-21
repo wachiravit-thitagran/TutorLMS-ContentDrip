@@ -71,3 +71,14 @@ check(!Policy::released(['mode'=>'scheduled','release_at'=>200],199,1),'old enro
 check(Policy::released(['mode'=>'scheduled','release_at'=>200],200,null),'absolute schedule independent of enrollment');
 check(Policy::progress(4,4,4,4,4,true)['completed_percent']<100,'closed topic cannot report 100 from stale completion');
 check(Policy::progress(4,4,4,4,4,false)['completed_percent']===100,'all released and completed topics permit 100');
+
+// Video gate: [pre-quiz 1, video lesson 2, post-quiz 3, text lesson 4, quiz 5]
+$topic=[['id'=>1,'type'=>'tutor_quiz','video'=>false,'completed'=>false],['id'=>2,'type'=>'lesson','video'=>true,'completed'=>false],
+    ['id'=>3,'type'=>'tutor_quiz','video'=>false,'completed'=>false],['id'=>4,'type'=>'lesson','video'=>false,'completed'=>false],['id'=>5,'type'=>'tutor_quiz','video'=>false,'completed'=>false]];
+check(Policy::videoGate($topic,1)===0,'pre-test before the video stays open');
+check(Policy::videoGate($topic,3)===2,'post-test waits for the unwatched video lesson');
+check(Policy::videoGate($topic,5)===2,'later quiz also waits for the earlier video lesson');
+$topic[1]['completed']=true;
+check(Policy::videoGate($topic,3)===0,'post-test opens after the video lesson completes');
+check(Policy::videoGate($topic,5)===0,'lesson without video never gates a quiz');
+check(Policy::videoGate($topic,99)===0,'quiz outside the topic list is not gated here');
