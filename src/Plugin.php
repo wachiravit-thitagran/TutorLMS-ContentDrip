@@ -192,15 +192,19 @@ final class Plugin {
      */
     public static function videoSync(): void {
         if (!tutor_utils()->is_nonce_verified('post')) return; // Tutor rejects it next.
-        $sec=self::recordWatch(self::inputId('post_id'));
-        $ended=filter_var(wp_unslash($_POST['is_ended']??false),FILTER_VALIDATE_BOOLEAN);
-        // The player's duration is client input: never let it lower the lesson's saved runtime (same parsing as Tutor's Lesson.php).
-        $video=(array)tutor_utils()->get_video(self::inputId('post_id'));
+        $lesson=self::inputId('post_id');
+        if (!$lesson||!self::requiresVideo($lesson)||!self::hasVideo($lesson)) return;
+        $sec=self::recordWatch($lesson);
+        // The lesson's saved runtime is the floor (same parsing as Tutor's Lesson.php); the player's
+        // reported duration may only raise it. No saved runtime fails closed.
+        $video=(array)tutor_utils()->get_video($lesson);
         $r=is_array($video['runtime']??null)?$video['runtime']:[];
         $saved=absint($r['hours']??0)*HOUR_IN_SECONDS+absint($r['minutes']??0)*MINUTE_IN_SECONDS+absint($r['seconds']??0);
+        $saved=$saved?:absint($video['duration_sec']??0);
         $sent=isset($_POST['duration'])&&is_numeric($_POST['duration'])?(float)$_POST['duration']:0.0;
-        $duration=max((float)($saved?:absint($video['duration_sec']??0)),$sent);
-        if ($sec!==null&&$ended&&!Policy::watchedEnough($sec,$duration)) unset($_POST['is_ended']);
+        $duration=$saved>0?max((float)$saved,$sent):0.0;
+        // Drop the key whatever its value, so Tutor's own boolean parsing never matters.
+        if ($sec===null||!Policy::watchedEnough($sec,$duration)) unset($_POST['is_ended'],$_REQUEST['is_ended']);
     }
     /** Seconds of play counted for the current learner, or null when the gate does not apply. */
     private static function recordWatch(int $lesson): ?int {
