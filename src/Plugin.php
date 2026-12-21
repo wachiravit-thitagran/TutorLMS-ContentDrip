@@ -216,6 +216,8 @@ final class Plugin {
                 if (!$id) continue;
                 $decision=self::decision($id,$user,false);
                 if ($decision['locked']) self::denyPage($decision);
+                $lesson=self::videoBlocker($id,$user,false);
+                if ($lesson) self::sendToVideo($lesson);
             }
     }
     public static function guardAjax(): void {
@@ -364,6 +366,7 @@ final class Plugin {
                     if (preg_match('~/(?:topics|course-contents)(?:/|$)~',$path)) {
                         if (self::anyLocked($id?:absint($request->get_param('course_id')),$user)) return self::denied();
                     } elseif (($topic&&self::locked($topic,$user))||($id&&self::locked($id,$user))) return self::denied();
+                    elseif ($id&&self::videoBlocker($id,$user,false)) return new \WP_Error('tlcd_watch_video',self::text(__('Watch the lesson video to the end before taking the quiz.',self::DOMAIN),'กรุณาดูวิดีโอบทเรียนให้จบก่อน แล้วจึงทำแบบทดสอบ'),['status'=>403]);
                     return call_user_func($original,$request);
                 };
             }
