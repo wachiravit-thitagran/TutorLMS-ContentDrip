@@ -132,6 +132,38 @@ $wpdb->insert($attemptTable,['course_id'=>$quizCourse,'quiz_id'=>$quiz,'user_id'
 tlcd_check(!Plugin::quizState($quiz,$student)['passed']&&!Plugin::eligible($quizCourse,$student),'started retry cannot satisfy strict assessment');
 update_post_meta($quiz,'tutor_quiz_option',['passing_grade'=>0]);
 tlcd_check(Plugin::quizState($quiz,$student)['passed']&&Plugin::eligible($quizCourse,$student),'previous valid pass survives a later started retry');
+
+// Survey: five-level choices plus an open-ended answer, submitted through Tutor's own grading code.
+$survey=wp_insert_post(['post_type'=>'tutor_quiz','post_title'=>'Survey','post_parent'=>$quizTopic,'post_status'=>'publish'],true);
+$questionTable=$wpdb->prefix.'tutor_quiz_questions';$optionTable=$wpdb->prefix.'tutor_quiz_question_answers';
+$wpdb->insert($questionTable,['quiz_id'=>$survey,'question_title'=>'Level','question_type'=>'single_choice','question_mark'=>1,'question_settings'=>serialize([]),'question_order'=>1]);
+$choice=(int)$wpdb->insert_id;
+$levels=[];
+foreach ([5,4,3,2,1] as $level) {
+    $wpdb->insert($optionTable,['belongs_question_id'=>$choice,'belongs_question_type'=>'single_choice','answer_title'=>(string)$level,'is_correct'=>1]);
+    $levels[$level]=(int)$wpdb->insert_id;
+}
+$wpdb->insert($questionTable,['quiz_id'=>$survey,'question_title'=>'Why','question_type'=>'open_ended','question_mark'=>1,'question_settings'=>serialize([]),'question_order'=>2]);
+$open=(int)$wpdb->insert_id;
+\Tutor\Cache\TutorCache::set('tutor_get_course_contents_by_'.$quizCourse,false); // Cached before the survey existed.
+$submitSurvey=static function(int $grade) use($wpdb,$attemptTable,$quizCourse,$survey,$student,$choice,$open,$levels):object {
+    update_post_meta($survey,'tutor_quiz_option',['passing_grade'=>$grade]);
+    $wpdb->insert($attemptTable,['course_id'=>$quizCourse,'quiz_id'=>$survey,'user_id'=>$student,'attempt_status'=>'attempt_started','attempt_started_at'=>'2026-01-03 10:00:00','attempt_info'=>serialize(['passing_grade'=>$grade])]);
+    $id=(int)$wpdb->insert_id;
+    \TUTOR\Quiz::manage_attempt_answers([$id=>['quiz_question_ids'=>[$choice,$open],'quiz_question'=>[$choice=>$levels[2],$open=>'Synthetic answer']]],tutor_utils()->get_attempt($id),$id,$quizCourse,$student);
+    return tutor_utils()->get_attempt($id);
+};
+$graded=$submitSurvey(70);
+tlcd_check($graded->attempt_status==='review_required'&&$graded->result==='pending'&&!Plugin::eligible($quizCourse,$student),'open-ended answer in a graded quiz still waits for review');
+$wpdb->delete($attemptTable,['attempt_id'=>$graded->attempt_id]);
+$done=$submitSurvey(0);
+tlcd_check($done->attempt_status==='attempt_ended'&&$done->result==='pass'&&(float)$done->earned_marks===2.0,'survey passes on submission whatever level is chosen');
+tlcd_check(Plugin::quizState($survey,$student)['passed']&&Plugin::eligible($quizCourse,$student),'submitted survey permits strict completion');
+wp_set_current_user($student);
+tlcd_check(\Tutor\Models\CourseModel::can_complete_course($quizCourse,$student),'Tutor strict mode accepts the submitted survey');
+wp_set_current_user($admin->ID);
+$given=$wpdb->get_col($wpdb->prepare("SELECT given_answer FROM {$wpdb->prefix}tutor_quiz_attempt_answers WHERE quiz_attempt_id=%d ORDER BY question_id",$done->attempt_id));
+tlcd_check($given===[(string)$levels[2],'Synthetic answer'],'survey answers are stored unchanged');
 update_option('tutor_option',$opts);
 
 $inspect=['course_id'=>$quizCourse,'quiz_id'=>$quiz,'user_id'=>$student];

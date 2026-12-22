@@ -17,6 +17,7 @@ final class Plugin {
         add_filter('tutor_validate_lesson_complete',[self::class,'lessonComplete'],PHP_INT_MAX,3);
         add_action('tutor_quiz/start/before',[self::class,'quizStart'],1,2);
         add_action('tutor_quiz_before_finish',[self::class,'quizFinish'],1,3);
+        add_action('tutor_quiz/attempt_ended',[self::class,'surveySubmitted'],5,2);
         add_action('template_redirect',[self::class,'guardPage'],0);
         foreach (['tutor_render_lesson_content','tutor_render_quiz_content','tutor_quiz_timeout','tutor_quiz_abandon','tutor_quiz_check_answer','tutor_load_lesson_comments','tutor_single_course_lesson_load_more','tutor_create_lesson_comment','tutor_delete_lesson_comment','tutor_update_lesson_comment','tutor_reply_lesson_comment'] as $action) {
             add_action('wp_ajax_'.$action,[self::class,'guardAjax'],0);
@@ -236,6 +237,22 @@ final class Plugin {
         if ($lesson) self::sendToVideo($lesson);
     }
     public static function quizFinish($attempt,$quiz,$user): void {self::quizStart($quiz,$user);}
+    /**
+     * A quiz with a 0% passing grade has nothing to grade, so its open-ended answers (e.g. a course
+     * survey) must not hold the learner in "review required". Accept them in full on submission.
+     */
+    public static function surveySubmitted($attemptId,$course): void {
+        global $wpdb;
+        $attempt=tutor_utils()->get_attempt((int)$attemptId);
+        if (!is_object($attempt)||$attempt->attempt_status!=='review_required'||!self::enabled((int)$course)) return;
+        $grade=tutor_utils()->get_quiz_option((int)$attempt->quiz_id,'passing_grade',null);
+        if (!is_numeric($grade)||(float)$grade!==0.0) return;
+        $answers=$wpdb->prefix.'tutor_quiz_attempt_answers';
+        $wpdb->query($wpdb->prepare("UPDATE $answers SET is_correct=1, achieved_mark=question_mark WHERE quiz_attempt_id=%d AND is_correct IS NULL",$attempt->attempt_id));
+        $earned=(float)$wpdb->get_var($wpdb->prepare("SELECT SUM(achieved_mark) FROM $answers WHERE quiz_attempt_id=%d",$attempt->attempt_id));
+        $wpdb->update($wpdb->prefix.'tutor_quiz_attempts',['attempt_status'=>'attempt_ended','earned_marks'=>$earned],['attempt_id'=>$attempt->attempt_id]);
+        \Tutor\Models\QuizModel::update_attempt_result($attempt->attempt_id);
+    }
     private static function inputId(string $key): int {
         return isset($_POST[$key])&&is_scalar($_POST[$key])?absint($_POST[$key]):0;
     }
