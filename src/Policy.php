@@ -58,7 +58,7 @@ final class Policy {
 
     /**
      * First video lesson placed before $target in topic order that the learner has not completed, else 0.
-     * Tutor marks a video lesson complete when its player reports the end of playback.
+     * The plugin marks a video lesson complete when accumulated watch time reaches 80%.
      */
     public static function videoGate(array $items, int $target): int {
         $pending=0;
@@ -80,7 +80,7 @@ final class Policy {
         if ($last>0&&$now>$last) $sec+=min($now-$last,self::BEAT);
         return ['sec'=>$sec,'at'=>$now];
     }
-    /** ponytail: fixed 80% leaves room for a missed beat per pause; 2x playback falls short by design. */
+    /** Fixed 80% leaves room for a missed beat per pause; 2x playback falls short by design. */
     public static function watchedEnough(int $sec, float $duration): bool {
         return $duration>0&&$sec>=0.8*$duration;
     }

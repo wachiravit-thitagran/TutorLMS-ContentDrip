@@ -172,6 +172,12 @@ if(preg_match('/^video-watched-(\d+)$/',$phase,$match)){
     update_user_meta($u,'_tlcd_watch_'.$m['video_lesson'],['sec'=>(int)$match[1],'at'=>time()-10]);
     return;
 }
+if($phase==='video-recovery'){
+    // Only disposable test data: simulate an older learner whose ended event was missed.
+    delete_user_meta($u,'_tutor_completed_lesson_id_'.$m['video_lesson']);
+    update_user_meta($u,'_tlcd_watch_'.$m['video_lesson'],['sec'=>240,'at'=>time()]);
+    return;
+}
 if($phase==='video-skipped'||$phase==='video-completed'){
     native_check((bool)tutor_utils()->is_completed_lesson($m['video_lesson'],$u)===($phase==='video-completed'),
         'video lesson completes only after enough counted play time');

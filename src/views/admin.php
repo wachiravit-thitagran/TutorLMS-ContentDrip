@@ -47,7 +47,7 @@ $attr=static fn(string $en,string $th):string=>esc_attr(Admin::tr($en,$th));
             </div>
             <div class="tlcd-enable">
                 <label class="tlcd-toggle"><input id="tlcd-enabled" name="policy[enabled]" type="checkbox" value="1" <?php checked($enabled); ?>><span><?php echo $t('Enable Content Drip','เปิดใช้งาน Content Drip'); ?></span></label>
-                <label class="tlcd-toggle"><input id="tlcd-require-video" name="policy[require_video]" type="checkbox" value="1" <?php checked(!empty($cfg['require_video'])); ?>><span><?php echo $t('Require watching the video to the end before the quiz','ต้องดูวิดีโอให้จบก่อนทำแบบทดสอบหลังเรียน'); ?></span></label>
+                <label class="tlcd-toggle"><input id="tlcd-require-video" name="policy[require_video]" type="checkbox" value="1" <?php checked(!empty($cfg['require_video'])); ?>><span><?php echo $t('Require at least 80% accumulated video watch time before the quiz','ต้องสะสมเวลารับชมวิดีโออย่างน้อย 80% ก่อนทำแบบทดสอบหลังเรียน'); ?></span></label>
                 <p id="tlcd-policy-state" class="tlcd-muted"><?php echo $enabled?$t('Saved policy is enabled.','นโยบายที่บันทึกไว้เปิดใช้งานแล้ว'):$t('Saved policy is disabled.','นโยบายที่บันทึกไว้ยังไม่เปิดใช้งาน'); ?></p>
             </div>
         </section>

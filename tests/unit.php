@@ -93,5 +93,6 @@ check($w['sec']===20,'gap after a pause credits at most one beat');
 $w=Policy::watchBeat($w,1305);
 check($w['sec']===20&&$w['at']===1305,'clock going backwards credits nothing');
 check(!Policy::watchedEnough(20,275.0),'seeking to the end of a 275s video is not enough');
+check(!Policy::watchedEnough(219,275.0),'one second below 80% fails');
 check(Policy::watchedEnough(220,275.0),'80% of the duration counts as watched');
 check(!Policy::watchedEnough(500,0.0),'unknown duration fails closed');

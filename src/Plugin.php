@@ -138,8 +138,8 @@ final class Plugin {
         return $title.' — '.$label;
     }
     public static function lessonComplete($ok,$user,$item): bool {
-        // With require_video, a video lesson completes only through Tutor's own end-of-playback sync.
-        return (bool)$ok&&!self::locked((int)$item,(int)$user,false)&&!(self::requiresVideo((int)$item)&&self::hasVideo((int)$item));
+        if (!$ok||self::locked((int)$item,(int)$user,false)) return false;
+        return !self::requiresVideo((int)$item)||!self::hasVideo((int)$item)||self::watchQualified((int)$item,(int)$user);
     }
     public static function requiresVideo(int $item): bool {
         $course=self::topicCourse(self::itemTopic($item));
@@ -159,8 +159,13 @@ final class Plugin {
         $items=[];
         foreach (tutor_utils()->get_course_contents_by_topic(self::itemTopic($quiz),-1)->posts as $post) {
             $lesson=$post->post_type==='lesson';
-            $items[]=['id'=>(int)$post->ID,'type'=>$post->post_type,'video'=>$lesson&&self::hasVideo((int)$post->ID),
-                'completed'=>$lesson&&$user&&tutor_utils()->is_completed_lesson((int)$post->ID,$user)];
+            $id=(int)$post->ID;
+            $video=$lesson&&self::hasVideo($id);
+            // Recover previously earned watch time on the learner's next quiz visit.
+            if ($video&&$user===get_current_user_id()) self::completeWatched($id,$user);
+            $items[]=['id'=>$id,'type'=>$post->post_type,'video'=>$video,
+                'completed'=>$lesson&&$user&&tutor_utils()->is_completed_lesson($id,$user)];
+            if ($id===$quiz) break;
         }
         return Policy::videoGate($items,$quiz);
     }
@@ -173,7 +178,7 @@ final class Plugin {
         if (!is_singular('lesson')) return;
         if (!empty($_GET['tlcd_watch']))
             echo '<div role="alert" class="tlcd-video-notice" style="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:99999;max-width:90vw;padding:12px 20px;border-radius:8px;background:#fff4e5;color:#663c00;border:1px solid #f5c26b;box-shadow:0 4px 16px rgba(0,0,0,.15)">'
-                .esc_html(self::text(__('Watch the lesson video to the end before taking the quiz.',self::DOMAIN),'กรุณาดูวิดีโอบทเรียนให้จบก่อน แล้วจึงทำแบบทดสอบ')).'</div>';
+                .esc_html(self::text(__('Watch at least 80% of the lesson video before taking the quiz.',self::DOMAIN),'กรุณารับชมวิดีโออย่างน้อย 80% ก่อนทำแบบทดสอบ')).'</div>';
         $lesson=(int)get_queried_object_id();
         if (!is_user_logged_in()||!self::requiresVideo($lesson)||!self::hasVideo($lesson)) return;
         // Heartbeat while Tutor's player (window.TutorLessonPlayer, a Plyr instance) is playing in a visible tab.
@@ -181,37 +186,50 @@ final class Plugin {
         echo '<script>(function(c){setInterval(function(){var p=window.TutorLessonPlayer;'
             .'if(p&&p.playing&&!document.hidden)fetch(c.url,{method:"POST",credentials:"same-origin",body:new URLSearchParams(c.body)});},c.every);})('.$data.');</script>';
     }
-    /** Heartbeat from our footer script. */
+    /** Heartbeat from our footer script. Completion depends only on accumulated server time. */
     public static function watchBeat(): void {
         if (!check_ajax_referer('tlcd_watch','nonce',false)) wp_send_json_error(null,403);
-        self::recordWatch(self::inputId('lesson_id'));
-        wp_send_json_success();
+        $lesson=self::inputId('lesson_id');
+        $user=get_current_user_id();
+        $sec=self::recordWatch($lesson);
+        if ($sec===null) wp_send_json_error(null,403);
+        self::completeWatched($lesson,$user);
+        wp_send_json_success(['completed'=>(bool)tutor_utils()->is_completed_lesson($lesson,$user)]);
     }
-    /**
-     * Runs before Tutor's own sync_video_playback handler. Tutor's syncs also count as heartbeats;
-     * an end-of-video signal without enough counted play time is dropped, so Tutor only saves the position.
-     */
+    /** Preserve Tutor's position sync, but do not let a player event decide completion. */
     public static function videoSync(): void {
-        if (!tutor_utils()->is_nonce_verified('post')) return; // Tutor rejects it next.
+        if (!tutor_utils()->is_nonce_verified('post')) return;
         $lesson=self::inputId('post_id');
         if (!$lesson||!self::requiresVideo($lesson)||!self::hasVideo($lesson)) return;
-        $sec=self::recordWatch($lesson);
-        // The lesson's saved runtime is the floor (same parsing as Tutor's Lesson.php); the player's
-        // reported duration may only raise it. No saved runtime fails closed.
+        unset($_POST['is_ended'],$_REQUEST['is_ended']);
+        if (self::recordWatch($lesson)!==null) self::completeWatched($lesson,get_current_user_id());
+    }
+    /** The administrator's stored video runtime is authoritative; never trust a client duration. */
+    private static function watchDuration(int $lesson): float {
         $video=(array)tutor_utils()->get_video($lesson);
         $r=is_array($video['runtime']??null)?$video['runtime']:[];
         $saved=absint($r['hours']??0)*HOUR_IN_SECONDS+absint($r['minutes']??0)*MINUTE_IN_SECONDS+absint($r['seconds']??0);
-        $saved=$saved?:absint($video['duration_sec']??0);
-        $sent=isset($_POST['duration'])&&is_numeric($_POST['duration'])?(float)$_POST['duration']:0.0;
-        $duration=$saved>0?max((float)$saved,$sent):0.0;
-        // Drop the key whatever its value, so Tutor's own boolean parsing never matters.
-        if ($sec===null||!Policy::watchedEnough($sec,$duration)) unset($_POST['is_ended'],$_REQUEST['is_ended']);
+        return (float)($saved?:absint($video['duration_sec']??0));
+    }
+    private static function watchAccess(int $lesson,int $user): bool {
+        return $user>0&&$user===get_current_user_id()&&get_post_type($lesson)==='lesson'
+            &&get_post_status($lesson)==='publish'&&self::requiresVideo($lesson)&&self::hasVideo($lesson)
+            &&!self::locked($lesson,$user,false)&&tutor_utils()->has_enrolled_content_access('lesson',$lesson,$user);
+    }
+    private static function watchQualified(int $lesson,int $user): bool {
+        if (!self::watchAccess($lesson,$user)) return false;
+        $state=(array)get_user_meta($user,'_tlcd_watch_'.$lesson,true);
+        return Policy::watchedEnough((int)($state['sec']??0),self::watchDuration($lesson));
+    }
+    /** Reconcile only the current learner, without changing any existing completion or quiz record. */
+    private static function completeWatched(int $lesson,int $user): void {
+        if (!self::watchQualified($lesson,$user)||tutor_utils()->is_completed_lesson($lesson,$user)) return;
+        \Tutor\Models\LessonModel::mark_lesson_complete($lesson,$user);
     }
     /** Seconds of play counted for the current learner, or null when the gate does not apply. */
     private static function recordWatch(int $lesson): ?int {
         $user=get_current_user_id();
-        if (!$user||!$lesson||!self::requiresVideo($lesson)||!self::hasVideo($lesson)
-            ||!tutor_utils()->has_enrolled_content_access('lesson',$lesson)) return null;
+        if (!self::watchAccess($lesson,$user)) return null;
         $key='_tlcd_watch_'.$lesson;
         $state=Policy::watchBeat((array)get_user_meta($user,$key,true),time());
         update_user_meta($user,$key,$state);
@@ -269,6 +287,7 @@ final class Plugin {
         if (is_singular(array_merge(['topics'],self::TYPES))) {
             $decision=self::decision((int)get_queried_object_id(),$user);
             if ($decision['locked']) self::denyPage($decision);
+            if (is_singular('lesson')) self::completeWatched((int)get_queried_object_id(),$user);
             $lesson=self::videoBlocker((int)get_queried_object_id(),$user);
             if ($lesson) self::sendToVideo($lesson);
         }
@@ -290,7 +309,7 @@ final class Plugin {
         }
         foreach (self::inputItems($user) as $id) if ($id&&self::videoBlocker($id,$user)) {
             nocache_headers();
-            wp_send_json_error(['message'=>self::text(__('Watch the lesson video to the end before taking the quiz.',self::DOMAIN),'กรุณาดูวิดีโอบทเรียนให้จบก่อน แล้วจึงทำแบบทดสอบ'),'code'=>'tlcd_watch_video'],403);
+            wp_send_json_error(['message'=>self::text(__('Watch at least 80% of the lesson video before taking the quiz.',self::DOMAIN),'กรุณารับชมวิดีโออย่างน้อย 80% ก่อนทำแบบทดสอบ'),'code'=>'tlcd_watch_video'],403);
         }
     }
     public static function noCache(): void {
@@ -428,7 +447,7 @@ final class Plugin {
                     if (preg_match('~/(?:topics|course-contents)(?:/|$)~',$path)) {
                         if (self::anyLocked($id?:absint($request->get_param('course_id')),$user)) return self::denied();
                     } elseif (($topic&&self::locked($topic,$user))||($id&&self::locked($id,$user))) return self::denied();
-                    elseif ($id&&self::videoBlocker($id,$user,false)) return new \WP_Error('tlcd_watch_video',self::text(__('Watch the lesson video to the end before taking the quiz.',self::DOMAIN),'กรุณาดูวิดีโอบทเรียนให้จบก่อน แล้วจึงทำแบบทดสอบ'),['status'=>403]);
+                    elseif ($id&&self::videoBlocker($id,$user,false)) return new \WP_Error('tlcd_watch_video',self::text(__('Watch at least 80% of the lesson video before taking the quiz.',self::DOMAIN),'กรุณารับชมวิดีโออย่างน้อย 80% ก่อนทำแบบทดสอบ'),['status'=>403]);
                     return call_user_func($original,$request);
                 };
             }
